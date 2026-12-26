@@ -1218,45 +1218,25 @@ const CFG = {
     // 回退该协议缺省 IP，不会把带 "/" 的原始串写进节点。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
     // 回退缺省端口（AmneziaWG 2408、MASQUE 443）；非法端口同样回退。改这里即可换 IP / 端口。
     endpoints: {
+        // 精简版（2026-12-26 本地定制）：只留少量入口，节点列表清爽；不够用再往 ips 里加网段。
         AmneziaWG: {
             ips: [
-                "8.6.112.0/24",
-                "8.34.70.0/24",
-                "8.34.146.0/24",
-                "8.35.211.0/24",
-                "8.39.125.0/24",
-                "8.39.204.0/24",
-                "8.39.214.0/24",
-                "8.47.69.0/24",
+                "engage.cloudflareclient.com",
                 "162.159.192.0/24",
-                "162.159.193.0/24",
-                "162.159.195.0/24",
                 "188.114.96.0/24",
-                "188.114.97.0/24",
-                "188.114.98.0/24",
-                "188.114.99.0/24",
+                "8.6.112.0/24",
             ],
-
-            // IPv6 补充端点（复用下方 ports）：仅当订阅请求来源是 IPv6 时追加；非 IPv6 请求完全不使用。
-            ipv6s: ["2606:4700:d0::/48", "2606:4700:d1::/48"],
-            ports: [2408, 500, 1701, 4500],
+            ports: [2408, 4500],
         },
         // 老的共享字段：保持原值不改，旧部署 / 旧 ips.json 与 H3 缺省继续使用。
         MASQUE: {
             ips: ["162.159.198.1", "162.159.198.2", "162.159.199.1", "162.159.199.2"],
-            ipv6s: [
-                "2606:4700:103::1",
-                "2606:4700:103::2",
-                "2606:4700:104::1",
-                "2606:4700:104::2",
-            ],
-            ports: [443, 500, 1701, 4500, 4443, 8443, 8095],
+            ports: [443, 8443],
         },
         // 新增字段：单独控制 MASQUE over HTTP/2（实测 198/199 两段除 .1 外均可用的区段）。
         MASQUE_H2: {
             ips: ["162.159.198.0/24", "162.159.199.0/24"],
-            ipv6s: ["2606:4700:103::/48", "2606:4700:104::/48"],
-            ports: [443, 500, 1701, 4500, 4443, 8443, 8095],
+            ports: [443, 8443],
         },
     },
 };
@@ -1271,6 +1251,12 @@ const PROTOCOL_H2 = "MASQUE_H2";
 const PROTOCOL_H3 = "MASQUE_H3";
 /** 协议固定顺序：决定节点块顺序与节点名顺序。 */
 const PROTOCOL_ORDER = [PROTOCOL_AWG, PROTOCOL_H2, PROTOCOL_H3];
+/** 节点展示名（2026-12-26 本地定制）：带分类前缀，客户端平铺列表里一眼分清；内部协议键不变。 */
+const PROTOCOL_LABEL = {
+    [PROTOCOL_AWG]: "☁️ WARP直连·伪装WG",
+    [PROTOCOL_H2]: "☁️ WARP直连·MASQUE-H2",
+    [PROTOCOL_H3]: "☁️ WARP直连·MASQUE-H3",
+};
 /** 端口合法区间（含两端）。 */
 const PORT_MIN = 1;
 const PORT_MAX = 65535;
@@ -1800,6 +1786,9 @@ function pickRemoteEndpoints(data) {
  * @returns {Promise<Record<string, {ips: unknown[], ports: unknown[]}>|null>} 合法远程配置块，或 null
  */
 async function fetchRemoteEndpoints(env, ua = "") {
+    // 本地定制（2026-12-26）：停用上游 ips.json 覆盖，端点以内置精简配置为准，
+    // 避免上游全量端点把节点列表撑回 100+。恢复上游同步时删掉下面这行即可。
+    return null;
     const headers = {};
     if (typeof ua === "string" && ua) headers["User-Agent"] = ua;
     const controller = new AbortController();
@@ -2487,7 +2476,7 @@ function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = fals
     for (const protocol of PROTOCOL_ORDER) {
         // 每协议独立展开（序号各自从 1 起）；IPv6 来源时同协议 IPv4 在前、IPv6 补充节点在后，序号连续
         expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint, index) => {
-            const baseName = `${protocol}-${index + 1}`;
+            const baseName = `${PROTOCOL_LABEL[protocol] || protocol}-${index + 1}`;
             const name = uniqueNodeName(used, baseName);
             nodeNames.push(name);
             blocks.push(renderProxy(protocol, wg, masque, endpoint, name));
@@ -2865,7 +2854,7 @@ function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints, include
 
     for (const protocol of PROTOCOL_ORDER) {
         expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint, index) => {
-            const name = uniqueNodeName(used, `${protocol}-${index + 1}`);
+            const name = uniqueNodeName(used, `${PROTOCOL_LABEL[protocol] || protocol}-${index + 1}`);
             if (protocol === PROTOCOL_AWG) {
                 links.push(shadowrocketWgLink(wg, endpoint, name));
             } else {
@@ -2926,7 +2915,7 @@ const VPNGATE_API_URL = "https://www.vpngate.net/api/iphone/";
  * 既是一次上游成功写入 KV 库存的节点数上限（库存就是某次上游结果的原样快照，不会累积），
  * 也是响应侧合并前的每边上限——响应 = 库存（≤24）+ 最新版（≤24）去重后最多 48 个。
  */
-const VPNGATE_MAX_NODES = 24;
+const VPNGATE_MAX_NODES = 8; // 本地定制（2026-12-26）：落地节点精简，原值 24
 /** 拉取 VPN Gate API 的超时（毫秒）；超时后保留流式读取中已完整收到的 CSV 行。 */
 const VPNGATE_TIMEOUT_MS = 6000;
 /** 落地节点块 dialer-proxy 固定指向的分组（WARP 载体，组名带 emoji）。 */
